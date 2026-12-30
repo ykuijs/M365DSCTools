@@ -109,6 +109,54 @@ Describe Set-PipelineYaml {
             Should -Invoke 'ConvertTo-Yaml'
         }
 
+        It 'Keeps one environment as a YAML list after removing another' {
+            Mock -CommandName ConvertFrom-Yaml -MockWith {
+                return @{
+                    parameters = @(
+                        @{
+                            Name = 'Environments'
+                            default = @(
+                                @{ Name = 'Dev'; DependsOn = ''; Branch = 'dev' }
+                                @{ Name = 'Test'; DependsOn = 'Dev'; Branch = 'main' }
+                            )
+                        }
+                    )
+                }
+            }
+
+            $target = @{ Dev = @{ DependsOn = ''; Branch = 'dev' } }
+            Set-PipelineYaml -YamlPath 'C:\Source\Pipelines\template.yaml' -EnvironmentsInfo $target | Should -BeTrue
+
+            Should -Invoke 'ConvertTo-Yaml' -Times 1 -Exactly -ParameterFilter {
+                $Data.parameters[0].default -is [array] -and
+                $Data.parameters[0].default.Count -eq 1 -and
+                $Data.parameters[0].default[0].Name -eq 'Dev'
+            }
+        }
+
+        It 'Repairs a previously generated single-environment mapping' {
+            Mock -CommandName ConvertFrom-Yaml -MockWith {
+                return @{
+                    parameters = @(
+                        @{
+                            Name = 'Environments'
+                            default = @{ Name = 'Dev'; DependsOn = ''; Branch = 'dev' }
+                        }
+                    )
+                }
+            }
+
+            $target = @{ Dev = @{ DependsOn = ''; Branch = 'main' } }
+            Set-PipelineYaml -YamlPath 'C:\Source\Pipelines\template.yaml' -EnvironmentsInfo $target | Should -BeTrue
+
+            Should -Invoke 'ConvertTo-Yaml' -Times 1 -Exactly -ParameterFilter {
+                $Data.parameters[0].default -is [array] -and
+                $Data.parameters[0].default.Count -eq 1 -and
+                $Data.parameters[0].default[0].Name -eq 'Dev' -and
+                $Data.parameters[0].default[0].Branch -eq 'main'
+            }
+        }
+
         It 'Should fail because specified Yaml path does not exist' {
             Mock -CommandName Test-Path -MockWith { return $false }
 

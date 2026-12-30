@@ -61,17 +61,8 @@ function Set-PipelineYaml
             $envParameter = $yamlObj.parameters | Where-Object -FilterScript { $_.Name -eq 'Environments' }
             if ($null -ne $envParameter)
             {
-                $defaults = $envParameter.default
-
-                if ($null -eq $defaults)
-                {
-                    $defaults = @()
-                    $currentEnvs = @()
-                }
-                else
-                {
-                    $currentEnvs = $defaults.Name
-                }
+                $defaults = @($envParameter.default | Where-Object { $null -ne $_ })
+                $currentEnvs = @($defaults | ForEach-Object { $_.Name })
                 [Array]$targetEnvs = $EnvironmentsInfo.Keys
 
                 $diff = Compare-Object -ReferenceObject $currentEnvs -DifferenceObject $targetEnvs -IncludeEqual
@@ -98,7 +89,7 @@ function Set-PipelineYaml
                     {
                         $envName = $_.InputObject
                         Write-Log -Object "Removing '$envName' from the pipeline Yaml file"
-                        $defaults = $defaults | Where-Object { $_.Name -ne $envName }
+                        $defaults = @($defaults | Where-Object { $_.Name -ne $envName })
                         continue
                     }
                     { $_.SideIndicator -eq '==' }
