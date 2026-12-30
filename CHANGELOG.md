@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated GitHub Actions to more recent and supported versions
 
+### Fixed
+
+- `Set-PipelineYaml` preserves the `Environments` parameter as a YAML list when
+  only one environment is configured, and repairs files where it was already
+  written as a mapping.
+- `Set-PipelineYaml` no longer fails when the `Environments` default is an empty
+  list.
+
 ## [0.4.8] - 2025-07-15
 
 ### Fixed
