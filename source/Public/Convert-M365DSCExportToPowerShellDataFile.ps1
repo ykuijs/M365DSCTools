@@ -22,6 +22,8 @@ function Convert-M365DSCExportToPowerShellDataFile
 
     It uses the function ConvertTo-DscObject to convert the export into a
     PowerShell object before converting it into a PowerShell data file.
+    Collection order from the export is preserved because some collections
+    represent a priority order.
 
 .PARAMETER Workload
     The Workload for which you want to convert the export.
@@ -114,6 +116,48 @@ function Convert-M365DSCExportToPowerShellDataFile
                 }
                 [PSCustomObject] $NewObject
             }
+        }
+
+        function Copy-ExportObject
+        {
+            param
+            (
+                [AllowNull()]
+                [object] $Value
+            )
+
+            if ($null -eq $Value)
+            {
+                return $null
+            }
+            if ($Value -is [System.Collections.IDictionary])
+            {
+                $copy = @{}
+                foreach ($key in $Value.Keys)
+                {
+                    $copy[$key] = Copy-ExportObject -Value $Value[$key]
+                }
+                return $copy
+            }
+            if ($Value -is [System.Management.Automation.PSCustomObject])
+            {
+                $copy = @{}
+                foreach ($property in $Value.PSObject.Properties)
+                {
+                    $copy[$property.Name] = Copy-ExportObject -Value $property.Value
+                }
+                return $copy
+            }
+            if ($Value -is [System.Collections.IList])
+            {
+                $copy = [object[]]::new($Value.Count)
+                for ($i = 0; $i -lt $Value.Count; $i++)
+                {
+                    $copy[$i] = Copy-ExportObject -Value $Value[$i]
+                }
+                return ,$copy
+            }
+            return $Value
         }
     }
 
@@ -227,7 +271,7 @@ function Convert-M365DSCExportToPowerShellDataFile
 
                 foreach ($Group in $Obj_Export_Group.group)
                 {
-                    $Obj_Conversion.Resource_Objects += ($Group | Copy-ObjectGraph -MapAs hashtable )
+                    $Obj_Conversion.Resource_Objects += (Copy-ExportObject -Value $Group)
                 }
 
                 #Filter
@@ -311,10 +355,6 @@ function Convert-M365DSCExportToPowerShellDataFile
                 }
             }
         }
-
-        # Sort-object
-        'Sorting converted data' | Write-Log
-        $Obj_Result = $Obj_Result | Sort-ObjectGraph -PrimaryKey 'NodeName', 'Identity', 'UniqueId', 'SettingDefinitionId' -MaxDepth 20
 
         # Check if data is available
         if ($Obj_Result.NonNodeData.$Workload)

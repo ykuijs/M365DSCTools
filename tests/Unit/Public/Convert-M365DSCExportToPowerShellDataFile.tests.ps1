@@ -61,6 +61,7 @@ Describe Convert-M365DSCExportToPowerShellDataFile {
         # }
         # Mock -CommandName New-Item -MockWith {}
         Mock -CommandName Out-File -MockWith {
+            $global:ReturnedExpression = $InputObject
             $sb = [scriptblock]::Create($InputObject)
             $global:ReturnedValue = $sb.Invoke()
         }
@@ -202,6 +203,12 @@ MyConfig -ConfigurationData .\ConfigurationData.psd1
                 }
             )
         }
+        Mock -CommandName Wait-Job -RemoveParameterType 'Job' -MockWith {
+            process { $Job }
+        }
+        Mock -CommandName Receive-Job -RemoveParameterType 'Job' -MockWith {
+            process { $Job }
+        }
 
         Mock -CommandName Test-M365DSCPowershellDataFile -MockWith {
             return @{
@@ -254,12 +261,205 @@ MyConfig -ConfigurationData .\ConfigurationData.psd1
     }
 
     Context 'Test function Convert-M365DSCExportToPowerShellDataFile' {
+        BeforeEach {
+            $global:ReturnedValue = $null
+            $global:ReturnedExpression = $null
+        }
+
         It 'Should convert an export successfully' {
             Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1'
             Should -Invoke Out-File
             $global:ReturnedValue.NonNodeData.Office365 | Should -BeOfType 'System.Collections.Hashtable'
             $global:ReturnedValue.NonNodeData.Office365.OrgSettings | Should -BeOfType 'System.Collections.Hashtable'
             $global:ReturnedValue.NonNodeData.Office365.OrgSettings.Count | Should -Be 26
+            $global:ReturnedValue.NonNodeData.Office365.OrgSettings.InstallationOptionsAppsForWindows |
+                Should -Be @('isVisioEnabled', 'isProjectEnabled', 'isMicrosoft365AppsEnabled')
+        }
+
+        It 'Preserves identity provider priority in the serialized export' {
+            $export = {
+                @{
+                    ResourceName = 'AADCrossTenantAccessPolicyConfigurationDefault'
+                    ResourceInstanceName = 'Default'
+                    InvitationRedemptionIdentityProviderConfiguration = @{
+                        PrimaryIdentityProviderPrecedenceOrder = @(
+                            'socialIdentityProviders'
+                            'azureActiveDirectory'
+                            'externalFederation'
+                        )
+                    }
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+            Mock -CommandName Import-PSDataFile -MockWith {
+                @{
+                    NonNodeData = @{
+                        AzureAD = @{
+                            CrossTenantAccessPolicyConfigurationDefault = @{
+                                InvitationRedemptionIdentityProviderConfiguration = @{
+                                    PrimaryIdentityProviderPrecedenceOrder = @('String | Optional')
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'AzureAD' -SourceFile 'C:\Temp\AAD.ps1' -ResultFile 'C:\Temp\AAD.psd1' -SkipPesterTests
+
+            $actual = $global:ReturnedValue.NonNodeData.AzureAD.CrossTenantAccessPolicyConfigurationDefault.InvitationRedemptionIdentityProviderConfiguration.PrimaryIdentityProviderPrecedenceOrder
+            $actual | Should -Be @('socialIdentityProviders', 'azureActiveDirectory', 'externalFederation')
+
+            $path = Join-Path $TestDrive 'converted.psd1'
+            [System.IO.File]::WriteAllText($path, $global:ReturnedExpression)
+            $data = Import-PowerShellDataFile -Path $path
+            $data.NonNodeData.AzureAD.CrossTenantAccessPolicyConfigurationDefault.InvitationRedemptionIdentityProviderConfiguration.PrimaryIdentityProviderPrecedenceOrder |
+                Should -Be @('socialIdentityProviders', 'azureActiveDirectory', 'externalFederation')
+        }
+
+        It 'Preserves a heterogeneous array when serializing synthetic data' {
+            $export = {
+                @{
+                    ResourceName = 'O365OrgSettings'
+                    ResourceInstanceName = 'O365OrgSettings'
+                    InstallationOptionsAppsForWindows = @('z', 2, 'a')
+                    InstallationOptionsAppsForMac = @('single')
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1' -SkipPesterTests
+
+            $settings = $global:ReturnedValue.NonNodeData.Office365.OrgSettings
+            $settings.InstallationOptionsAppsForWindows | Should -Be @('z', 2, 'a')
+            $settings.InstallationOptionsAppsForWindows[1] | Should -BeOfType 'Int32'
+            ($settings.InstallationOptionsAppsForMac -is [array]) | Should -BeTrue
+            $settings.InstallationOptionsAppsForMac.Count | Should -Be 1
+            $settings.InstallationOptionsAppsForMac[0] | Should -Be 'single'
+        }
+
+        It 'Preserves null elements when serializing synthetic data' {
+            $export = {
+                @{
+                    ResourceName = 'O365OrgSettings'
+                    ResourceInstanceName = 'O365OrgSettings'
+                    InstallationOptionsAppsForWindows = @('z', $null, 'a')
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1' -SkipPesterTests
+
+            $settings = $global:ReturnedValue.NonNodeData.Office365.OrgSettings
+            ($settings.InstallationOptionsAppsForWindows -is [array]) | Should -BeTrue
+            $settings.InstallationOptionsAppsForWindows.Count | Should -Be 3
+            $settings.InstallationOptionsAppsForWindows[0] | Should -Be 'z'
+            $settings.InstallationOptionsAppsForWindows[1] | Should -BeNullOrEmpty
+            $settings.InstallationOptionsAppsForWindows[2] | Should -Be 'a'
+        }
+
+        It 'Preserves empty arrays when serializing synthetic data' {
+            $export = {
+                @{
+                    ResourceName = 'O365OrgSettings'
+                    ResourceInstanceName = 'O365OrgSettings'
+                    InstallationOptionsAppsForWindows = @()
+                    NestedSetting = @{
+                        EmptyValues = @()
+                    }
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1' -SkipPesterTests
+
+            $settings = $global:ReturnedValue.NonNodeData.Office365.OrgSettings
+            ($settings.InstallationOptionsAppsForWindows -is [array]) | Should -BeTrue
+            $settings.InstallationOptionsAppsForWindows.Count | Should -Be 0
+            ($settings.NestedSetting.EmptyValues -is [array]) | Should -BeTrue
+            $settings.NestedSetting.EmptyValues.Count | Should -Be 0
+
+            $path = Join-Path $TestDrive 'empty.psd1'
+            [System.IO.File]::WriteAllText($path, $global:ReturnedExpression)
+            $roundTrip = (Import-PowerShellDataFile -Path $path).NonNodeData.Office365.OrgSettings
+            ($roundTrip.InstallationOptionsAppsForWindows -is [array]) | Should -BeTrue
+            $roundTrip.InstallationOptionsAppsForWindows.Count | Should -Be 0
+            ($roundTrip.NestedSetting.EmptyValues -is [array]) | Should -BeTrue
+        }
+
+        It 'Preserves a singleton null array and a distinct null property' {
+            $export = {
+                @{
+                    ResourceName = 'O365OrgSettings'
+                    ResourceInstanceName = 'O365OrgSettings'
+                    InstallationOptionsAppsForWindows = @($null)
+                    InstallationOptionsAppsForMac = $null
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1' -SkipPesterTests
+
+            $settings = $global:ReturnedValue.NonNodeData.Office365.OrgSettings
+            ($settings.InstallationOptionsAppsForWindows -is [array]) | Should -BeTrue
+            $settings.InstallationOptionsAppsForWindows.Count | Should -Be 1
+            $settings.InstallationOptionsAppsForWindows[0] | Should -BeNullOrEmpty
+            $settings.ContainsKey('InstallationOptionsAppsForMac') | Should -BeTrue
+            ($null -eq $settings.InstallationOptionsAppsForMac) | Should -BeTrue
+
+            $path = Join-Path $TestDrive 'null.psd1'
+            [System.IO.File]::WriteAllText($path, $global:ReturnedExpression)
+            $roundTrip = (Import-PowerShellDataFile -Path $path).NonNodeData.Office365.OrgSettings
+            ($roundTrip.InstallationOptionsAppsForWindows -is [array]) | Should -BeTrue
+            $roundTrip.InstallationOptionsAppsForWindows.Count | Should -Be 1
+            ($null -eq $roundTrip.InstallationOptionsAppsForWindows[0]) | Should -BeTrue
+            ($null -eq $roundTrip.InstallationOptionsAppsForMac) | Should -BeTrue
+        }
+
+        It 'Preserves empty and null arrays within a collection of objects' {
+            $export = {
+                @{
+                    ResourceName = 'O365OrgSettings'
+                    ResourceInstanceName = 'O365OrgSettings'
+                    Items = @(
+                        @{ Identity = 'first'; Values = @() }
+                        @{ Identity = 'second'; Values = @($null) }
+                    )
+                }
+            }
+            Mock -CommandName ConvertTo-DSCObject -MockWith $export
+            Mock -CommandName Start-Job -MockWith $export
+            Mock -CommandName Import-PSDataFile -MockWith {
+                @{
+                    NonNodeData = @{
+                        Office365 = @{
+                            OrgSettings = @{
+                                Items = @(@{
+                                    Identity = 'String | Optional'
+                                    Values = @('String | Optional')
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+
+            Convert-M365DSCExportToPowerShellDataFile -Workload 'Office365' -SourceFile 'C:\Temp\O365.ps1' -ResultFile 'C:\Temp\O365.psd1' -SkipPesterTests
+
+            $actual = $global:ReturnedValue.NonNodeData.Office365.OrgSettings.Items
+            $actual.Count | Should -Be 2
+            $actual[0].Identity | Should -Be 'first'
+            ($actual[0].Values -is [array]) | Should -BeTrue
+            $actual[0].Values.Count | Should -Be 0
+            $actual[1].Identity | Should -Be 'second'
+            ($actual[1].Values -is [array]) | Should -BeTrue
+            $actual[1].Values.Count | Should -Be 1
+            $actual[1].Values[0] | Should -BeNullOrEmpty
         }
     }
 }
